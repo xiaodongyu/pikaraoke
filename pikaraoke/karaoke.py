@@ -13,6 +13,7 @@ import qrcode
 from flask_babel import _
 from qrcode.image.pure import PyPNGImage
 
+from pikaraoke.lib.catalog_worker import CatalogWorker
 from pikaraoke.lib.download_manager import DownloadManager
 from pikaraoke.lib.duration_populator import DurationPopulator
 from pikaraoke.lib.events import EventSystem
@@ -246,6 +247,10 @@ class Karaoke:
             get_title_tidy=lambda: self.enable_title_tidy,  # pylint: disable=no-member
         )
         self._scanner = LibraryScanner(self.db)
+        # Looks up credits for songs already on disk, one at a time, off the
+        # playback path. The filename draft is written when the file is inserted.
+        self.catalog_worker = CatalogWorker(self.db)
+        self.catalog_worker.start()
         self._sync_lock = threading.Lock()
         # Held across "pop the next song and claim it", and by rename_song, so a
         # rename cannot land on a song that has left the queue but is not yet claimed.
@@ -777,6 +782,11 @@ class Karaoke:
 
     def stop(self) -> None:
         """Stop the karaoke run loop."""
+        # The worker is started after the database. A stop during early init,
+        # or a test double that only borrows this method, has nothing to join.
+        worker = getattr(self, "catalog_worker", None)
+        if worker is not None:
+            worker.stop()
         self.sound_manager.stop()
         self._keep_awake.stop()
         self.running = False

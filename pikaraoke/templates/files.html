@@ -84,6 +84,7 @@
 
 		const VIEW = {{ view | tojson }};
 		const FOLDER = {{ folder | tojson }};
+		const CATALOG_NAME = {{ catalog_name|default('') | tojson }};
 
 		// Filtering and sorting act *within* the folder being browsed, so every URL
 		// built below has to carry the scope -- otherwise the first keystroke
@@ -93,6 +94,7 @@
 			if (VIEW) {
 				params.set("view", VIEW);
 				if (FOLDER) params.set("folder", FOLDER);
+				if (CATALOG_NAME) params.set("name", CATALOG_NAME);
 			}
 			return params;
 		}
@@ -500,6 +502,10 @@
 			<option value="all" {% if not view %}selected{% endif %}>{% trans %}All songs{% endtrans %}</option>
 			{# MSG: Option in the Songs view menu which lists only the singer's starred songs. #}
 			<option value="favourites" {% if in_favourites %}selected{% endif %}>{% trans %}Your favourites{% endtrans %}</option>
+			<option value="titles" {% if view == 'titles' %}selected{% endif %}>{% trans %}By title{% endtrans %}</option>
+			<option value="performers" {% if view == 'performers' %}selected{% endif %}>{% trans %}Original artist{% endtrans %}</option>
+			<option value="composers" {% if view == 'composers' %}selected{% endif %}>{% trans %}Composer{% endtrans %}</option>
+			<option value="lyricists" {% if view == 'lyricists' %}selected{% endif %}>{% trans %}Lyricist{% endtrans %}</option>
 			{% if has_subfolders %}
 			{# MSG: Option in the Songs view menu which groups songs by their folder. #}
 			<option value="folders" {% if in_folders %}selected{% endif %}>{% trans %}Folders{% endtrans %}</option>
@@ -512,14 +518,14 @@
 		   flips it on a repeat click; the inactive one switches axis at its default
 		   direction. Labels stay on one line -- `trans` bakes whitespace into the msgid. #}
 		<a class="button sort-link {% if sort in ['az', 'za'] %}is-info is-selected{% endif %}" data-sort="{{ name_sort }}"
-			href="{{ url_for('files.browse', q=q or None, letter=letter or None, view=view or None, folder=folder or None, sort=name_sort) }}">
+			href="{{ url_for('files.browse', q=q or None, letter=letter or None, view=view or None, folder=folder or None, name=catalog_name or None, sort=name_sort) }}">
 			{# MSG: Button which sorts the songs by name. #}
 			<span>{% trans %}Name{% endtrans %}</span>
 			{% if sort == 'az' %}<span class="icon is-small"><i class="ph ph-caret-up"></i></span>
 			{% elif sort == 'za' %}<span class="icon is-small"><i class="ph ph-caret-down"></i></span>{% endif %}
 		</a>
 		<a class="button sort-link {% if sort in ['date', 'date_asc'] %}is-info is-selected{% endif %}" data-sort="{{ date_sort }}"
-			href="{{ url_for('files.browse', q=q or None, letter=letter or None, view=view or None, folder=folder or None, sort=date_sort) }}">
+			href="{{ url_for('files.browse', q=q or None, letter=letter or None, view=view or None, folder=folder or None, name=catalog_name or None, sort=date_sort) }}">
 			{# MSG: Button which sorts the songs by the date they were added. #}
 			<span>{% trans %}Date{% endtrans %}</span>
 			{% if sort == 'date_asc' %}<span class="icon is-small"><i class="ph ph-caret-up"></i></span>
@@ -529,7 +535,22 @@
 	</div>
 </div>
 
-{% if not folder_landing %}
+{% if catalog_landing %}
+{% if catalog_names %}
+<div class="panel mb-4">
+	{% for item in catalog_names %}
+	<a class="panel-block py-3 is-justify-content-space-between"
+		href="{{ url_for('files.browse', view=view, name=item.name) }}">
+		<span>{{ item.name }}</span>
+		<span class="has-text-grey-light">{{ item.count }}</span>
+	</a>
+	{% endfor %}
+</div>
+{% else %}
+{# MSG: Shown when a songbook category has nobody in it yet. #}
+<p class="has-text-grey">{% trans %}Nothing in the songbook for this yet.{% endtrans %}</p>
+{% endif %}
+{% elif not folder_landing %}
 {# The filter input sits outside this div, so a keystroke swap never takes the
    caret with it. #}
 <div id="browse-results">{% include 'partials/browse_results.html' %}</div>

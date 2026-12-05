@@ -16,6 +16,7 @@ from pikaraoke.lib.metadata_parser import (
     sanitize_filename,
     youtube_id_suffix,
 )
+from pikaraoke.lib.song_catalog import pinyin_key
 from pikaraoke.lib.song_list import SongList
 
 
@@ -158,18 +159,45 @@ class SongManager:
         ]
 
     def search(self, query: str, folder: str | None = None) -> list[str]:
-        """Songs whose filename contains every term, in list order.
+        """Songs that match every term, in list order.
 
-        Query and filename are both punctuation-folded, so `AC/DC` finds `AC-DC`.
+        A term may sit in the filename or in the songbook (title, original
+        artist, lyricist, composer, show). The songbook side also matches
+        traditional and simplified spellings of the same name.
         """
         terms = normalize_for_comparison(remove_accents(query)).split()
         index = self._scoped_index(folder)
         if not terms:
             return [path for _, _, path in index]
-        if len(terms) == 1:
-            term = terms[0]
-            return [path for _, norm, path in index if term in norm]
-        return [path for _, norm, path in index if all(t in norm for t in terms)]
+        filename_hits = [path for _, norm, path in index if all(term in norm for term in terms)]
+        seen = set(filename_hits)
+        haystacks = self._catalog_haystacks()
+        if not haystacks:
+            return filename_hits
+        pinyin_terms = [pinyin_key(term) for term in terms]
+        extra = []
+        for _, _, path in index:
+            if path in seen:
+                continue
+            written, pinyin = haystacks.get(path, ("", ""))
+            if not written and not pinyin:
+                continue
+            if all(
+                term in written or (folded and folded in pinyin)
+                for term, folded in zip(terms, pinyin_terms)
+            ):
+                extra.append(path)
+        return filename_hits + extra
+
+    def _catalog_haystacks(self) -> dict[str, tuple[str, str]]:
+        """Songbook text keyed by path. A stand-in database contributes nothing."""
+        fetch = getattr(self._db, "catalog_search_rows", None)
+        if fetch is None:
+            return {}
+        rows = fetch()
+        if not isinstance(rows, list):
+            return {}
+        return {path: (written, pinyin) for path, written, pinyin in rows}
 
     def songs_by_letter(self, letter: str, folder: str | None = None) -> list[str]:
         """Songs whose filename starts with `letter`, or with a digit when 'numeric'.

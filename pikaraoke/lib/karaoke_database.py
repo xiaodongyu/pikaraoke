@@ -5,9 +5,25 @@ import sqlite3
 import threading
 
 from pikaraoke.lib.get_platform import get_data_directory
+from pikaraoke.lib.song_catalog import draft_from_filename, pinyin_key, text_key, title_initial
+
+
+def _unique_names(names: list[str]) -> list[str]:
+    """Drop blanks and repeated names, keeping the first spelling."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for name in names:
+        cleaned = name.strip()
+        key = text_key(cleaned)
+        if not cleaned or key in seen:
+            continue
+        seen.add(key)
+        unique.append(cleaned)
+    return unique
+
 
 # Bump when the schema changes and add a branch to _migrate().
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 _SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -44,6 +60,16 @@ CREATE TABLE IF NOT EXISTS songs (
     -- Storefront the suggestions came from, so a country change re-enriches
     -- only the rows matched against a different one.
     metadata_country TEXT,
+    -- Songbook fields. title_source is NULL until a filename draft is written,
+    -- then filename, wikidata, musicbrainz, or manual. manual is never replaced.
+    catalog_title TEXT,
+    catalog_title_key TEXT,
+    catalog_title_pinyin TEXT,
+    title_initial TEXT,
+    title_source TEXT,
+    -- pending, matched, unmatched, or error. error is retried a few times.
+    catalog_lookup TEXT,
+    catalog_lookup_attempts INTEGER DEFAULT 0,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
@@ -52,6 +78,32 @@ CREATE INDEX IF NOT EXISTS idx_youtube_id ON songs(youtube_id);
 CREATE INDEX IF NOT EXISTS idx_artist ON songs(artist);
 CREATE INDEX IF NOT EXISTS idx_title ON songs(title);
 CREATE INDEX IF NOT EXISTS idx_metadata_status ON songs(metadata_status);
+CREATE INDEX IF NOT EXISTS idx_catalog_lookup ON songs(catalog_lookup);
+
+-- One person can hold several roles, and one song can have several people.
+-- name_key and name_pinyin are what search compares; name is what is shown.
+CREATE TABLE IF NOT EXISTS song_credits (
+    song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    name_pinyin TEXT NOT NULL,
+    initial TEXT NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (song_id, role, name_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_credits_role ON song_credits(role, name_key);
+
+CREATE TABLE IF NOT EXISTS song_works (
+    song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    name_pinyin TEXT NOT NULL,
+    initial TEXT NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (song_id, name_key)
+);
 
 CREATE TABLE IF NOT EXISTS metadata (
     key TEXT PRIMARY KEY,
@@ -263,6 +315,17 @@ class KaraokeDatabase:
                         "REFERENCES singers(id) ON DELETE CASCADE"
                     )
                     self._conn.execute("ALTER TABLE singers ADD COLUMN avatar_path TEXT")
+            if from_version < 4 and self._table_exists("songs"):
+                for column, coltype in (
+                    ("catalog_title", "TEXT"),
+                    ("catalog_title_key", "TEXT"),
+                    ("catalog_title_pinyin", "TEXT"),
+                    ("title_initial", "TEXT"),
+                    ("title_source", "TEXT"),
+                    ("catalog_lookup", "TEXT"),
+                    ("catalog_lookup_attempts", "INTEGER DEFAULT 0"),
+                ):
+                    self._conn.execute(f"ALTER TABLE songs ADD COLUMN {column} {coltype}")
 
     def _table_exists(self, name: str) -> bool:
         row = self._conn.execute(
@@ -347,6 +410,7 @@ class KaraokeDatabase:
                 """,
                 songs,
             )
+            self._ensure_drafts_unlocked([song["file_path"] for song in songs])
 
     def update_paths(self, moves: list[tuple[str, str]]) -> None:
         """Batch-update file paths for moved songs.
@@ -389,6 +453,7 @@ class KaraokeDatabase:
                     """,
                     inserts,
                 )
+                self._ensure_drafts_unlocked([song["file_path"] for song in inserts])
             if deletes:
                 self._conn.executemany(
                     "DELETE FROM songs WHERE file_path = ?",
@@ -417,6 +482,390 @@ class KaraokeDatabase:
             self._conn.execute(
                 "UPDATE songs SET duration = ? WHERE file_path = ? AND duration IS NULL",
                 (round(seconds), file_path),
+            )
+
+    # ------------------------------------------------------------------
+    # Songbook. A row is born with a filename draft; lookup and hand edits
+    # replace the parts they own. title_source 'manual' is left alone.
+    # ------------------------------------------------------------------
+
+    def backfill_catalog_drafts(self) -> int:
+        """Write filename drafts for songs that have never had one.
+
+        Returns how many drafts were written.
+        """
+        with self._lock, self._conn:
+            rows = self._conn.execute(
+                "SELECT file_path FROM songs WHERE title_source IS NULL"
+            ).fetchall()
+            paths = [row[0] for row in rows]
+            self._ensure_drafts_unlocked(paths)
+            return len(paths)
+
+    def next_catalog_lookup(self) -> dict | None:
+        """One song whose draft is still waiting on a lookup, or None."""
+        with self._lock:
+            row = self._conn.execute("""
+                SELECT id, file_path, catalog_title FROM songs
+                WHERE catalog_lookup = 'pending'
+                   OR (catalog_lookup = 'error' AND catalog_lookup_attempts < 3)
+                ORDER BY id
+                LIMIT 1
+                """).fetchone()
+            if row is None:
+                return None
+            performers = self._conn.execute(
+                "SELECT name FROM song_credits WHERE song_id = ? AND role = 'performer'",
+                (row["id"],),
+            ).fetchall()
+        return {
+            "file_path": row["file_path"],
+            "title": row["catalog_title"] or "",
+            "performers": [item["name"] for item in performers],
+        }
+
+    def mark_catalog_lookup(self, file_path: str, status: str) -> None:
+        """Record that a lookup matched nothing, or failed and may be retried."""
+        with self._lock, self._conn:
+            if status == "error":
+                self._conn.execute(
+                    """
+                    UPDATE songs
+                    SET catalog_lookup = CASE
+                            WHEN COALESCE(catalog_lookup_attempts, 0) + 1 >= 3 THEN 'unmatched'
+                            ELSE 'error'
+                        END,
+                        catalog_lookup_attempts = COALESCE(catalog_lookup_attempts, 0) + 1,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE file_path = ?
+                    """,
+                    (file_path,),
+                )
+                return
+            self._conn.execute(
+                """
+                UPDATE songs
+                SET catalog_lookup = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE file_path = ?
+                """,
+                (status, file_path),
+            )
+
+    def apply_catalog_hit(self, file_path: str, hit) -> None:
+        """Write a lookup result over filename drafts, leaving manual edits."""
+        with self._lock, self._conn:
+            row = self._song_row_unlocked(file_path)
+            if row is None:
+                return
+            song_id = row["id"]
+            if row["title_source"] != "manual" and hit.title:
+                self._set_title_unlocked(song_id, hit.title, hit.source)
+            self._replace_role_unlocked(song_id, "performer", hit.performers, hit.source)
+            self._replace_role_unlocked(song_id, "lyricist", hit.lyricists, hit.source)
+            self._replace_role_unlocked(song_id, "composer", hit.composers, hit.source)
+            self._replace_works_unlocked(song_id, hit.works, hit.source)
+            self._conn.execute(
+                """
+                UPDATE songs
+                SET catalog_lookup = 'matched', catalog_lookup_attempts = 0,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (song_id,),
+            )
+
+    def save_catalog_manual(
+        self,
+        file_path: str,
+        title: str,
+        performers: list[str],
+        lyricists: list[str],
+        composers: list[str],
+        work: str,
+    ) -> bool:
+        """Store a hand edit and stop later lookups from replacing it.
+
+        Returns False when the file is not a song in the library.
+        """
+        with self._lock, self._conn:
+            row = self._song_row_unlocked(file_path)
+            if row is None:
+                return False
+            song_id = row["id"]
+            self._set_title_unlocked(song_id, title, "manual")
+            for role, names in (
+                ("performer", performers),
+                ("lyricist", lyricists),
+                ("composer", composers),
+            ):
+                self._conn.execute(
+                    "DELETE FROM song_credits WHERE song_id = ? AND role = ?",
+                    (song_id, role),
+                )
+                self._insert_credits_unlocked(song_id, role, names, "manual")
+            self._conn.execute("DELETE FROM song_works WHERE song_id = ?", (song_id,))
+            if work.strip():
+                self._insert_works_unlocked(song_id, [work.strip()], "manual")
+            self._conn.execute(
+                """
+                UPDATE songs
+                SET catalog_lookup = 'matched', catalog_lookup_attempts = 0,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (song_id,),
+            )
+            return True
+
+    def get_catalog_form(self, file_path: str) -> dict[str, str] | None:
+        """The songbook fields for the edit form, names joined for one text box."""
+        with self._lock:
+            row = self._song_row_unlocked(file_path)
+            if row is None:
+                return None
+            song_id = row["id"]
+            credits = self._conn.execute(
+                "SELECT role, name FROM song_credits WHERE song_id = ? ORDER BY name",
+                (song_id,),
+            ).fetchall()
+            works = self._conn.execute(
+                "SELECT name FROM song_works WHERE song_id = ? ORDER BY name",
+                (song_id,),
+            ).fetchall()
+        grouped: dict[str, list[str]] = {"performer": [], "lyricist": [], "composer": []}
+        for credit in credits:
+            grouped.setdefault(credit["role"], []).append(credit["name"])
+        return {
+            "title": row["catalog_title"] or "",
+            "performers": ", ".join(grouped["performer"]),
+            "lyricists": ", ".join(grouped["lyricist"]),
+            "composers": ", ".join(grouped["composer"]),
+            "work": ", ".join(item["name"] for item in works),
+        }
+
+    def list_credits(self, role: str) -> list[dict]:
+        """People who hold `role`, one row per person, with a song count."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT MIN(name) AS name, name_key, MIN(initial) AS initial,
+                       COUNT(DISTINCT song_id) AS count
+                FROM song_credits
+                WHERE role = ?
+                GROUP BY name_key
+                ORDER BY name
+                """,
+                (role,),
+            ).fetchall()
+        return [
+            {"name": row["name"], "initial": row["initial"], "count": row["count"]} for row in rows
+        ]
+
+    def paths_for_credit(self, role: str, name: str) -> list[str]:
+        """Files credited to `name` in `role`. Traditional and simplified match."""
+        key = text_key(name)
+        pinyin = pinyin_key(name)
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT s.file_path
+                FROM song_credits c
+                JOIN songs s ON s.id = c.song_id
+                WHERE c.role = ? AND (c.name_key = ? OR c.name_pinyin = ?)
+                """,
+                (role, key, pinyin),
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def paths_by_title_initial(self, initial: str) -> list[str]:
+        """Files whose songbook title starts with this alpha-bar letter."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT file_path FROM songs WHERE title_initial = ?",
+                (initial,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def title_initials(self) -> set[str]:
+        """Alpha-bar letters that have at least one songbook title."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT title_initial FROM songs WHERE title_initial IS NOT NULL"
+            ).fetchall()
+        return {row[0] for row in rows}
+
+    def catalog_blurbs(self, file_paths: list[str]) -> dict[str, str]:
+        """One short line per song: original artists and the songbook title."""
+        if not file_paths:
+            return {}
+        placeholders = ",".join("?" * len(file_paths))
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT s.file_path, s.catalog_title, c.name
+                FROM songs s
+                LEFT JOIN song_credits c ON c.song_id = s.id AND c.role = 'performer'
+                WHERE s.file_path IN ({placeholders})
+                ORDER BY c.name
+                """,
+                tuple(file_paths),
+            ).fetchall()
+        grouped: dict[str, dict] = {}
+        for row in rows:
+            item = grouped.setdefault(
+                row["file_path"], {"title": row["catalog_title"], "names": []}
+            )
+            if row["name"]:
+                item["names"].append(row["name"])
+        blurbs = {}
+        for path, item in grouped.items():
+            bits = []
+            if item["names"]:
+                bits.append("、".join(item["names"]))
+            if item["title"]:
+                bits.append(item["title"])
+            if bits:
+                blurbs[path] = " · ".join(bits)
+        return blurbs
+
+    def catalog_search_rows(self) -> list[tuple[str, str, str]]:
+        """(path, written key, pinyin key) for every song that has a draft."""
+        with self._lock:
+            songs = self._conn.execute("""
+                SELECT id, file_path, catalog_title_key, catalog_title_pinyin
+                FROM songs
+                WHERE title_source IS NOT NULL
+                """).fetchall()
+            credits = self._conn.execute(
+                "SELECT song_id, name_key, name_pinyin FROM song_credits"
+            ).fetchall()
+            works = self._conn.execute(
+                "SELECT song_id, name_key, name_pinyin FROM song_works"
+            ).fetchall()
+        by_song: dict[int, list[tuple[str, str]]] = {}
+        for row in list(credits) + list(works):
+            by_song.setdefault(row["song_id"], []).append((row["name_key"], row["name_pinyin"]))
+        result = []
+        for song in songs:
+            parts = by_song.get(song["id"], [])
+            written = " ".join(
+                bit for bit in [song["catalog_title_key"] or "", *(key for key, _ in parts)] if bit
+            )
+            pinyin = " ".join(
+                bit
+                for bit in [song["catalog_title_pinyin"] or "", *(key for _, key in parts)]
+                if bit
+            )
+            result.append((song["file_path"], written, pinyin))
+        return result
+
+    def _ensure_drafts_unlocked(self, file_paths: list[str]) -> None:
+        """Write a filename draft where title_source is still NULL.
+
+        Caller holds `self._lock` and is inside a transaction.
+        """
+        for file_path in file_paths:
+            row = self._song_row_unlocked(file_path)
+            if row is None or row["title_source"]:
+                continue
+            title, performers = draft_from_filename(file_path)
+            self._set_title_unlocked(row["id"], title, "filename")
+            self._insert_credits_unlocked(row["id"], "performer", performers, "filename")
+            self._conn.execute(
+                """
+                UPDATE songs
+                SET catalog_lookup = 'pending', updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (row["id"],),
+            )
+
+    def _song_row_unlocked(self, file_path: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM songs WHERE file_path = ?", (file_path,)
+        ).fetchone()
+
+    def _set_title_unlocked(self, song_id: int, title: str, source: str) -> None:
+        cleaned = title.strip()
+        self._conn.execute(
+            """
+            UPDATE songs
+            SET catalog_title = ?, catalog_title_key = ?, catalog_title_pinyin = ?,
+                title_initial = ?, title_source = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                cleaned,
+                text_key(cleaned),
+                pinyin_key(cleaned),
+                title_initial(cleaned) if cleaned else "numeric",
+                source,
+                song_id,
+            ),
+        )
+
+    def _replace_role_unlocked(
+        self, song_id: int, role: str, names: list[str], source: str
+    ) -> None:
+        if not names:
+            return
+        manual = self._conn.execute(
+            """
+            SELECT 1 FROM song_credits
+            WHERE song_id = ? AND role = ? AND source = 'manual'
+            """,
+            (song_id, role),
+        ).fetchone()
+        if manual is not None:
+            return
+        self._conn.execute(
+            "DELETE FROM song_credits WHERE song_id = ? AND role = ?",
+            (song_id, role),
+        )
+        self._insert_credits_unlocked(song_id, role, names, source)
+
+    def _replace_works_unlocked(self, song_id: int, names: list[str], source: str) -> None:
+        if not names:
+            return
+        manual = self._conn.execute(
+            "SELECT 1 FROM song_works WHERE song_id = ? AND source = 'manual'",
+            (song_id,),
+        ).fetchone()
+        if manual is not None:
+            return
+        self._conn.execute("DELETE FROM song_works WHERE song_id = ?", (song_id,))
+        self._insert_works_unlocked(song_id, names, source)
+
+    def _insert_credits_unlocked(
+        self, song_id: int, role: str, names: list[str], source: str
+    ) -> None:
+        for name in _unique_names(names):
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO song_credits
+                    (song_id, role, name, name_key, name_pinyin, initial, source)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    song_id,
+                    role,
+                    name,
+                    text_key(name),
+                    pinyin_key(name),
+                    title_initial(name),
+                    source,
+                ),
+            )
+
+    def _insert_works_unlocked(self, song_id: int, names: list[str], source: str) -> None:
+        for name in _unique_names(names):
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO song_works
+                    (song_id, name, name_key, name_pinyin, initial, source)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (song_id, name, text_key(name), pinyin_key(name), title_initial(name), source),
             )
 
     # ------------------------------------------------------------------

@@ -1,9 +1,9 @@
 {# The A-Z strip's slots, shared by the live bar and the Favourites refresh carrier. #}
-<a href="{{ url_for('files.browse', view=view or None, folder=folder or None) }}" title="{{ _('All songs') }}"
+<a href="{{ url_for('files.browse', view=view or None, folder=folder or None, name=catalog_name|default(none)) }}" title="{{ _('All songs') }}"
 	><span class="icon"><i class="ph ph-list-bullets"></i></span
 ></a>
 {% if 'numeric' in letters %}
-<a href="{{ url_for('files.browse', letter='numeric', view=view or None, folder=folder or None) }}">#</a>
+<a href="{{ url_for('files.browse', letter='numeric', view=view or None, folder=folder or None, name=catalog_name|default(none)) }}">#</a>
 {% else %}
 <span class="alpha-empty">#</span>
 {% endif %}
@@ -12,7 +12,7 @@
 {% for alpha in ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't',
 'u', 'v', 'w', 'x', 'y', 'z'] %}
 {% if alpha in letters %}
-<a href="{{ url_for('files.browse', letter=alpha, view=view or None, folder=folder or None) }}">{{alpha.upper()}}</a>
+<a href="{{ url_for('files.browse', letter=alpha, view=view or None, folder=folder or None, name=catalog_name|default(none)) }}">{{alpha.upper()}}</a>
 {% else %}
 {# A span, not a disabled link: an anchor with no href is still focusable, so a
    keyboard would tab through two dozen dead stops to reach the list. #}

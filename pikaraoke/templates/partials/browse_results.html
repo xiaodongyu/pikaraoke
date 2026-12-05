@@ -30,7 +30,10 @@
 				><span class="icon"><i class="ph ph-plus-circle"></i></span>
 			</a>
 		</td>
-		<td class="break-word px-0">{{display_name}}</td>
+		<td class="break-word px-0">{{display_name}}
+			{% set blurb = (catalog_blurbs|default({})).get(song) %}
+			{% if blurb %}<div class="is-size-7 has-text-grey">{{ blurb }}</div>{% endif %}
+		</td>
 		<td class="action-cell">
 			{# setRowStar() keeps this and the trigger in step. #}
 			<a

@@ -2292,3 +2292,48 @@ msgstr ""
 #: templates/splash.html:150
 msgid "Confirm"
 msgstr "确认"
+
+msgid "By title"
+msgstr "按歌名"
+
+msgid "Original artist"
+msgstr "按原唱"
+
+msgid "Composer"
+msgstr "按作曲"
+
+msgid "Lyricist"
+msgstr "按作词"
+
+msgid "Songbook"
+msgstr "点歌本"
+
+msgid "Separate names with commas. A saved entry is kept when credits are looked up later."
+msgstr "多个名字用逗号分开。保存之后，以后的自动查询不会覆盖。"
+
+msgid "Song title"
+msgstr "歌名"
+
+msgid "Original artists"
+msgstr "原唱"
+
+msgid "Lyricists"
+msgstr "作词"
+
+msgid "Composers"
+msgstr "作曲"
+
+msgid "TV, film, or album"
+msgstr "影视或专辑"
+
+msgid "Save songbook entry"
+msgstr "保存点歌本"
+
+msgid "Nothing in the songbook for this yet."
+msgstr "这个分类里还没有条目。"
+
+msgid "Saved the songbook entry."
+msgstr "已保存点歌本。"
+
+msgid "This song is no longer in the library."
+msgstr "这首歌已经不在曲库里。"

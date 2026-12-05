@@ -21,6 +21,7 @@ from pikaraoke.lib.current_app import (
     is_admin,
 )
 from pikaraoke.lib.metadata_parser import youtube_id_suffix
+from pikaraoke.lib.song_catalog import pinyin_key, split_names, text_key
 from pikaraoke.lib.song_manager import rename_collides
 
 _ = flask_babel.gettext
@@ -28,6 +29,13 @@ _ = flask_babel.gettext
 # DB format values that have a matching icon in static/images/formats/
 _FORMAT_ICONS = {"mp4", "avi", "mkv", "mov", "webm", "cdg", "ass"}
 # Zipped CDG+MP3 packages are stored as "zip" in the DB but use the CDG icon
+
+# Songbook views. The value is the credit role stored on the song.
+_CREDIT_VIEWS = {
+    "performers": "performer",
+    "composers": "composer",
+    "lyricists": "lyricist",
+}
 _FORMAT_ALIASES = {"zip": "cdg"}
 
 # On the device, not in config.ini: one server serves every phone in the room,
@@ -76,6 +84,16 @@ class SongReferrerQuery(Schema):
     referrer = fields.String(metadata={"description": "URL to redirect back to"})
 
 
+class CatalogForm(Schema):
+    song = fields.String(required=True, metadata={"description": "Path to the song file"})
+    title = fields.String(load_default="", metadata={"description": "Songbook title"})
+    performers = fields.String(load_default="", metadata={"description": "Original artists"})
+    lyricists = fields.String(load_default="", metadata={"description": "Lyricists"})
+    composers = fields.String(load_default="", metadata={"description": "Composers"})
+    work = fields.String(load_default="", metadata={"description": "TV, film, or album"})
+    referrer = fields.String(metadata={"description": "URL to redirect back to"})
+
+
 class EditFileForm(Schema):
     new_file_name = fields.String(
         required=True, metadata={"description": "New filename (without extension)"}
@@ -113,15 +131,60 @@ def browse():
     if folder not in folder_tree:
         folder = ""
     scope = folder if in_folders else None
+    credit_role = _CREDIT_VIEWS.get(view or "")
+    in_titles = view == "titles"
+    catalog_name = (request.args.get("name") or "").strip() if credit_role else ""
+    catalog_landing = bool(credit_role) and not catalog_name
+    catalog_names: list[dict] = []
 
     # A text query and a letter jump are two different intents, so q wins.
-    if q:
+    # Songbook views read the catalog instead of the filename's first letter.
+    if catalog_landing:
+        catalog_names = k.db.list_credits(credit_role)
+        catalog_letters = {item["initial"] for item in catalog_names}
+        if letter:
+            catalog_names = [item for item in catalog_names if item["initial"] == letter]
+        if q:
+            needle = text_key(q)
+            folded = pinyin_key(q)
+            catalog_names = [
+                item
+                for item in catalog_names
+                if needle in text_key(item["name"])
+                or (folded and folded in pinyin_key(item["name"]))
+            ]
+        available_songs = []
+    elif credit_role:
+        allowed = set(k.db.paths_for_credit(credit_role, catalog_name))
+        catalog_letters = None
+        if q:
+            available_songs = [song for song in k.song_manager.search(q) if song in allowed]
+        elif letter:
+            available_songs = [
+                song for song in k.song_manager.songs_by_letter(letter) if song in allowed
+            ]
+        else:
+            available_songs = [song for song in k.song_manager.songs if song in allowed]
+    elif in_titles:
+        catalog_letters = k.db.title_initials()
+        if q:
+            available_songs = k.song_manager.search(q)
+        elif letter:
+            allowed = set(k.db.paths_by_title_initial(letter))
+            available_songs = [song for song in k.song_manager.songs if song in allowed]
+        else:
+            available_songs = k.song_manager.songs
+    elif q:
+        catalog_letters = None
         available_songs = k.song_manager.search(q, folder=scope)
     elif letter:
+        catalog_letters = None
         available_songs = k.song_manager.songs_by_letter(letter, folder=scope)
     elif in_folders:
+        catalog_letters = None
         available_songs = k.song_manager.songs_in_folder(folder)
     else:
+        catalog_letters = None
         available_songs = k.song_manager.songs
 
     # Favourites narrows whatever the query/letter selected rather than being a
@@ -177,12 +240,20 @@ def browse():
     # rendered -- an edit started from a clamped page comes back to a real one.
     args.pop("view", None)
     args.pop("folder", None)
+    args.pop("name", None)
+    shown_view = ""
     if in_folders:
-        args["view"] = "folders"
+        shown_view = "folders"
         if folder:
             args["folder"] = folder
     elif in_favourites:
-        args["view"] = "favourites"
+        shown_view = "favourites"
+    elif credit_role or in_titles:
+        shown_view = view
+        if catalog_name:
+            args["name"] = catalog_name
+    if shown_view:
+        args["view"] = shown_view
     args["page"] = page
 
     current_url = url_for("files.browse", **args.to_dict())
@@ -193,6 +264,12 @@ def browse():
     args["page"] = "PAGENUMBER"
     page_href = url_for("files.browse", **args.to_dict())
 
+    page_songs = [] if catalog_landing else songs[start_index : start_index + results_per_page]
+    blurbs = k.db.catalog_blurbs(page_songs)
+    if not isinstance(blurbs, dict):
+        # Route tests stand in a database that has no songbook. Filename browse
+        # still renders; the extra line under each title stays blank.
+        blurbs = {}
     admin = is_admin()
     context = {
         "page": page,
@@ -208,18 +285,26 @@ def browse():
         # which letters it offers must not move as the user types. In Favourites it
         # reflects the starred set, so only letters with a favourite are live.
         "letters": (
-            k.song_manager.letters_for(favs)
-            if in_favourites
-            else k.song_manager.letters_with_songs(scope)
+            catalog_letters
+            if catalog_letters is not None
+            else (
+                k.song_manager.letters_for(favs)
+                if in_favourites
+                else k.song_manager.letters_with_songs(scope)
+            )
         ),
         "q": q,
         # MSG: Title of the page listing the songs already on this machine.
         "title": _("Songs"),
-        "songs": songs[start_index : start_index + results_per_page],
+        "songs": page_songs,
         "admin": admin,
         "current_url": current_url,
-        "view": "favourites" if in_favourites else ("folders" if in_folders else ""),
+        "view": shown_view,
         "folder": folder,
+        "catalog_name": catalog_name,
+        "catalog_names": catalog_names,
+        "catalog_landing": catalog_landing,
+        "catalog_blurbs": blurbs,
         "subfolders": folder_tree[folder] if in_folders else [],
         "breadcrumbs": _build_breadcrumbs(folder),
         # Drives whether the view menu offers Folders: a flat library gets the
@@ -280,7 +365,17 @@ def _render_edit_page(k, song_path: str, new_name: str, referrer: str, error: st
         itunes_countries=ITUNES_COUNTRIES,
         itunes_search_country=k.preferences.get_or_default("itunes_search_country"),
         error=error,
+        catalog=_catalog_form(k, song_path),
     )
+
+
+def _catalog_form(k, song_path: str) -> dict[str, str]:
+    """Songbook fields for the edit page. Empty when this database has none."""
+    empty = {"title": "", "performers": "", "lyricists": "", "composers": "", "work": ""}
+    form = k.db.get_catalog_form(song_path)
+    if not isinstance(form, dict):
+        return empty
+    return {**empty, **form}
 
 
 @files_bp.route("/files/edit", methods=["GET"])
@@ -353,4 +448,31 @@ def rename_file(form):
         _("Renamed file: %s to %s") % (old_name, new_name_full),
         "is-warning",
     )
+    return redirect(referrer)
+
+
+@files_bp.route("/files/catalog", methods=["POST"])
+@files_bp.arguments(CatalogForm, location="form")
+def save_catalog(form):
+    """Save a hand-edited songbook entry. Later lookups will not replace it."""
+    k = get_karaoke_instance()
+    song_path = form["song"]
+    referrer = form.get("referrer") or url_for("files.edit_file", song=song_path)
+    if song_path not in k.song_manager.songs:
+        # MSG: Message shown when the song being edited is gone from the library.
+        flash(_("This song is no longer in the library."), "is-danger")
+        return redirect(url_for("files.browse"))
+    saved = k.db.save_catalog_manual(
+        song_path,
+        form.get("title") or "",
+        split_names(form.get("performers") or ""),
+        split_names(form.get("lyricists") or ""),
+        split_names(form.get("composers") or ""),
+        form.get("work") or "",
+    )
+    if not saved:
+        flash(_("This song is no longer in the library."), "is-danger")
+        return redirect(url_for("files.browse"))
+    # MSG: Message shown after the songbook entry is saved.
+    flash(_("Saved the songbook entry."), "is-success")
     return redirect(referrer)

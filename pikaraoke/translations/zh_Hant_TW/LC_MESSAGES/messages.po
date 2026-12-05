@@ -2343,3 +2343,48 @@ msgstr ""
 #: templates/splash.html:148
 msgid "Confirm"
 msgstr "確認"
+
+msgid "By title"
+msgstr "按歌名"
+
+msgid "Original artist"
+msgstr "按原唱"
+
+msgid "Composer"
+msgstr "按作曲"
+
+msgid "Lyricist"
+msgstr "按作詞"
+
+msgid "Songbook"
+msgstr "點歌本"
+
+msgid "Separate names with commas. A saved entry is kept when credits are looked up later."
+msgstr "多個名字用逗號分開。儲存之後，以後的自動查詢不會覆蓋。"
+
+msgid "Song title"
+msgstr "歌名"
+
+msgid "Original artists"
+msgstr "原唱"
+
+msgid "Lyricists"
+msgstr "作詞"
+
+msgid "Composers"
+msgstr "作曲"
+
+msgid "TV, film, or album"
+msgstr "影視或專輯"
+
+msgid "Save songbook entry"
+msgstr "儲存點歌本"
+
+msgid "Nothing in the songbook for this yet."
+msgstr "這個分類裡還沒有條目。"
+
+msgid "Saved the songbook entry."
+msgstr "已儲存點歌本。"
+
+msgid "This song is no longer in the library."
+msgstr "這首歌已經不在曲庫裡。"
