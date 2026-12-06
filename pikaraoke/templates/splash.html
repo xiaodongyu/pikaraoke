@@ -23,6 +23,8 @@
     translations: {
       socketConnectionLost: {{ _('Connection lost. Is the server still running?') | tojson }},
       unsupportedBrowser: {{ _('This browser is not fully supported. You may experience streaming issues. Please use Chrome/Safari/Firefox/Edge for best results.') | tojson }},
+      removingVocals: {{ _('Removing the lead vocal') | tojson }},
+      leadVocal: {{ _('Lead vocal') | tojson }},
     },
     scorePhrasesUrl: "{{ url_for('splash.get_score_phrases') }}",
   };
@@ -103,6 +105,7 @@
       ><span id="up-next-singer"></span>
     </div>
   </div>
+  <div id="vocal-status" class="has-text-warning is-size-5 stroke has-text-right" style="display: none"></div>
 </div>
 
 <div id="video-container" class="video-container">
@@ -257,6 +260,13 @@
   }
   #up-next {
     max-width: 75%;
+  }
+  #vocal-status {
+    position: absolute;
+    left: 50%;
+    bottom: 100%;
+    transform: translateX(-50%);
+    white-space: nowrap;
   }
   .video-container {
     position: absolute;

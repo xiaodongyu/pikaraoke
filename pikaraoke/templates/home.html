@@ -106,6 +106,10 @@
 			currentStateTitle = {{ _('Nothing Playing') | tojson }};
 			currentStateLine = {{ _('Nothing is playing') | tojson }};
 		}
+		if (np.vocal_preparing && !playing) {
+			currentStateTitle = {{ _('Removing the lead vocal') | tojson }};
+			currentStateLine = {{ _('Removing the lead vocal') | tojson }};
+		}
 		currentlyIdle = idle;
 		applyHeading();
 
@@ -122,12 +126,22 @@
 					getSemitonesLabel(np.now_playing_transpose) +
 					"</span>";
 			}
+			if (typeof np.now_playing_vocal === "number" && np.now_playing_vocal < 100) {
+				html +=
+					"<span class='is-size-6 has-text-white'><b>" +
+					{{ _('Lead vocal') | tojson }} +
+					"</b>: " + np.now_playing_vocal + "</span>";
+			}
 			$("#focus-song").html(html);
 		} else if (pending) {
-			$("#focus-song").html(`<p class="is-size-4 has-text-warning mb-1">${escapeHtml(np.up_next)}</p>
+			var pendingHtml = `<p class="is-size-4 has-text-warning mb-1">${escapeHtml(np.up_next)}</p>
         <p class="has-text-text mb-0">
           {# MSG: Title text for the icon marking the next person to sing. #}
-          <span class="icon is-text-size mr-1"><i class="ph ph-microphone-stage" title="{{ _('Next singer') | forceescape }}"></i></span>${escapeHtml(np.next_user)}</p>`);
+          <span class="icon is-text-size mr-1"><i class="ph ph-microphone-stage" title="{{ _('Next singer') | forceescape }}"></i></span>${escapeHtml(np.next_user)}</p>`;
+			if (np.vocal_preparing) {
+				pendingHtml += `<p class="has-text-grey-light mb-0">${escapeHtml({{ _('Removing the lead vocal') | tojson }})}</p>`;
+			}
+			$("#focus-song").html(pendingHtml);
 		}
 
 		// One control set fills the slot. Through the autoplay gap the transport
@@ -166,6 +180,8 @@
 		// Each key slider reflects its own song.
 		setTranspose("#transpose", "#semitones-label", np.now_playing_transpose);
 		setTranspose("#pending-transpose", "#pending-semitones-label", np.up_next_transpose);
+		setVocal("#vocal", "#vocal-label", np.now_playing_vocal);
+		setVocal("#pending-vocal", "#pending-vocal-label", np.up_next_vocal);
 
 		// set the volume slider to the current volume
 		if (np.volume != volume) {
@@ -199,6 +215,15 @@
 	function setTranspose(sliderSel, labelSel, semitones) {
 		$(sliderSel).val(semitones);
 		$(labelSel).html(getSemitonesLabel(semitones));
+	}
+
+	function setVocal(sliderSel, labelSel, level) {
+		var slider = $(sliderSel);
+		if (!slider.length) return;
+		var shown = typeof level === "number" ? level : 100;
+		if (slider.is(":focus")) return;
+		slider.val(shown);
+		$(labelSel).text(shown);
 	}
 
 	// The welcome shows on the idle lobby (where the screen would otherwise be bare)
@@ -240,6 +265,10 @@
 		});
 		$("#pending-transpose").on("input", function () {
 			$("#pending-semitones-label").html(getSemitonesLabel(this.value));
+		});
+		$("#vocal, #pending-vocal").on("input", function () {
+			var label = this.id === "pending-vocal" ? "#pending-vocal-label" : "#vocal-label";
+			$(label).text(this.value);
 		});
 
 		$("#volume-slider").on(
@@ -283,6 +312,24 @@
 				.done(function () { notifyKeyChanged(value); });
 		});
 
+		$("#submit-vocal").click(function () {
+			var value = $("#vocal").val();
+			window.confirmAction({
+				title: window.translations.vocalTitle,
+				message: window.translations.confirmVocal.replace("{level}", value),
+				confirmLabel: window.translations.vocalAction,
+				confirmIcon: "ph-microphone-slash"
+			}).done(function () {
+				$.post(window.pikaraokeConfig.basePath + "/api/vocal/" + value);
+			});
+		});
+
+		$("#submit-pending-vocal").click(function () {
+			var value = $("#pending-vocal").val();
+			$.post(window.pikaraokeConfig.basePath + "/api/queue/vocal?song="
+				+ encodeURIComponent(focusPendingFile) + "&level=" + value);
+		});
+
 		$("#pause-resume").click(function () {
 			$.post(window.pikaraokeConfig.basePath + "/api/pause");
 			togglePausePlayButton();
@@ -293,10 +340,15 @@
 		$("#start-song").click(function () {
 			var basePath = window.pikaraokeConfig.basePath;
 			var semitones = $("#pending-transpose").val();
+			var vocal = $("#pending-vocal").val();
 			$.post(basePath + "/api/queue/pitch?song="
 				+ encodeURIComponent(focusPendingFile) + "&semitones=" + semitones)
 				.always(function () {
-					$.post(basePath + "/api/play");
+					$.post(basePath + "/api/queue/vocal?song="
+						+ encodeURIComponent(focusPendingFile) + "&level=" + vocal)
+						.always(function () {
+							$.post(basePath + "/api/play");
+						});
 				});
 		});
 
@@ -433,18 +485,15 @@
 {# The faders icon that reveals advanced_panel, sitting inline with the transport
    rather than on its own line. Gated on the same features as the panel. #}
 {% macro advanced_toggle() %}
-{% if is_transpose_enabled or mic_available %}
-{# MSG: Title text on the icon that reveals the key and microphone controls. #}
+{# MSG: Title text on the icon that reveals the key, lead vocal and microphone controls. #}
 <a class="js-show-advanced is-flex is-align-items-center ml-3" aria-expanded="false" title="{{ _('Audio settings') }}">
 	<span class="icon is-text-size"><i class="ph ph-faders-horizontal"></i></span>
 </a>
-{% endif %}
 {% endmacro %}
 
 {# The key + mic controls, shared by both boxes. prefix namespaces the key
    control's ids per state; gated adds the owner-start seam. #}
 {% macro advanced_panel(prefix="", gated=false) %}
-{% if is_transpose_enabled or mic_available %}
 <div class="js-advanced-panel" style="display: none">
 	<hr />
 	{% if is_transpose_enabled %}
@@ -466,16 +515,32 @@
 	{% if gated %}</div>{% endif %}
 	{% endif %}
 
+	{% if is_transpose_enabled %}<hr />{% endif %}
+	<div class="is-flex is-justify-content-space-between is-align-items-center">
+		{# MSG: Title of the slider that sets how loud the original singer stays. #}
+		<h5 class="mb-0">{% trans %}Lead vocal{% endtrans %}</h5>
+		<span class="is-size-6 has-text-weight-bold" id="{{ prefix }}vocal-label">100</span>
+	</div>
+	<p class="is-size-7 has-text-grey-light mb-0">
+		{# MSG: Explains the lead vocal slider. 100 keeps the singer, 0 removes them. #}
+		{% trans %}100 is the original singer. 0 removes the lead vocal.{% endtrans %}
+	</p>
+	<div class="is-flex mt-3">
+		<input type="range" min="0" max="100" value="100" id="{{ prefix }}vocal" style="width: 100%" />
+		<button id="submit-{{ prefix }}vocal" class="button is-small" style="margin-left: 10px">
+			{% trans %}Change{% endtrans %}
+		</button>
+	</div>
+
 	{# Mic volume is state-independent; class not id so both panels share the handlers. #}
 	{% if mic_available %}
 	<div class="mic-live-panel" style="display: none">
-		{% if is_transpose_enabled %}<hr />{% endif %}
+		<hr />
 		<h5>{% trans %}Microphones{% endtrans %}</h5>
 		<div class="mic-live-list"></div>
 	</div>
 	{% endif %}
 </div>
-{% endif %}
 {% endmacro %}
 
 {# The focus slot: one song, always in the same place, moving through its

@@ -23,7 +23,7 @@ def _unique_names(names: list[str]) -> list[str]:
 
 
 # Bump when the schema changes and add a branch to _migrate().
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 
 _SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -70,6 +70,8 @@ CREATE TABLE IF NOT EXISTS songs (
     -- pending, matched, unmatched, or error. error is retried a few times.
     catalog_lookup TEXT,
     catalog_lookup_attempts INTEGER DEFAULT 0,
+    -- 100 plays the original mix. 0 is accompaniment only. Remembered per file.
+    vocal_level INTEGER NOT NULL DEFAULT 100,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
@@ -326,6 +328,10 @@ class KaraokeDatabase:
                     ("catalog_lookup_attempts", "INTEGER DEFAULT 0"),
                 ):
                     self._conn.execute(f"ALTER TABLE songs ADD COLUMN {column} {coltype}")
+            if from_version < 5 and self._table_exists("songs"):
+                self._conn.execute(
+                    "ALTER TABLE songs ADD COLUMN vocal_level INTEGER NOT NULL DEFAULT 100"
+                )
 
     def _table_exists(self, name: str) -> bool:
         row = self._conn.execute(
@@ -471,6 +477,27 @@ class KaraokeDatabase:
     def update_path(self, old_path: str, new_path: str) -> None:
         """Update a single song's file path (UI-triggered rename)."""
         self.update_paths([(old_path, new_path)])
+
+    def get_vocal_level(self, file_path: str) -> int:
+        """How much of the original lead vocal to keep, 0-100. Missing rows are 100."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT vocal_level FROM songs WHERE file_path = ?", (file_path,)
+            ).fetchone()
+            if row is None or row[0] is None:
+                return 100
+            return max(0, min(100, int(row[0])))
+
+    def set_vocal_level(self, file_path: str, level: int) -> bool:
+        """Remember a lead-vocal level for one file. False when the song is unknown."""
+        clamped = max(0, min(100, int(level)))
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE songs SET vocal_level = ?, updated_at = CURRENT_TIMESTAMP "
+                "WHERE file_path = ?",
+                (clamped, file_path),
+            )
+            return cursor.rowcount > 0
 
     def set_duration(self, file_path: str, seconds: float) -> None:
         """Store a duration in whole seconds, only if the row has none yet.

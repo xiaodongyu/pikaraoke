@@ -67,6 +67,14 @@ class QueuePitchQuery(Schema):
     )
 
 
+class QueueVocalQuery(Schema):
+    song = fields.String(required=True, metadata={"description": "Path to the song file"})
+    level = fields.Integer(
+        required=True,
+        metadata={"description": "Lead vocal to keep, 0 (none) to 100 (original)"},
+    )
+
+
 @queue_api_bp.route("/api/get_queue")
 @public
 def get_queue():
@@ -148,6 +156,19 @@ def queue_pitch(query):
     success = k.queue_manager.set_song_semitones(song, semitones)
     if success:
         k.singer_manager.save_key(user, song, semitones)
+    return jsonify({"success": success})
+
+
+@queue_api_bp.route("/api/queue/vocal", methods=["POST"])
+@queue_api_bp.arguments(QueueVocalQuery, location="query")
+def queue_vocal(query):
+    """Pre-set the lead vocal a queued song will play at (admin only).
+
+    Nothing is playing yet, so this does not restart a song. Below 100, the
+    computer starts separating that file in the background.
+    """
+    k = get_karaoke_instance()
+    success = k.set_vocal_level(unquote(query["song"]), query["level"])
     return jsonify({"success": success})
 
 

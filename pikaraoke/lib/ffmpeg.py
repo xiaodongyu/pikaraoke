@@ -45,6 +45,8 @@ def build_ffmpeg_cmd(
     buffer_fully_before_playback: bool = False,
     avsync: float = 0,
     cdg_pixel_scaling: bool = False,
+    vocal_level: int = 100,
+    accompaniment_path: str | None = None,
 ) -> Any:
     """Build an ffmpeg command for transcoding media.
 
@@ -58,6 +60,8 @@ def build_ffmpeg_cmd(
         force_mp4_encoding: If True, force mp4 encoding.
         avsync: Audio/video sync adjustment in seconds.
         cdg_pixel_scaling: Enable pixel scaling for CDG rendering.
+        vocal_level: How much of the original lead vocal to keep, 0-100.
+        accompaniment_path: Cached stem mixed in when vocal_level is below 100.
 
     Returns:
         ffmpeg stream object ready to execute with run_async().
@@ -65,6 +69,7 @@ def build_ffmpeg_cmd(
     avsync = float(avsync)
     is_cdg = fr.cdg_file_path is not None or fr.cdg_stream is not None
     is_transposed = semitones != 0
+    mixing_vocals = accompaniment_path is not None and vocal_level < 100
 
     if fr.file_path is None:
         raise ValueError("File path is required to build ffmpeg command")
@@ -91,7 +96,11 @@ def build_ffmpeg_cmd(
 
     # Copy audio if no processing needed, otherwise re-encode with AAC
     # CDG always re-encodes audio for compatibility
-    acodec = "aac" if is_cdg or is_transposed or normalize_audio or avsync != 0 else "copy"
+    acodec = (
+        "aac"
+        if is_cdg or is_transposed or normalize_audio or avsync != 0 or mixing_vocals
+        else "copy"
+    )
 
     # For container formats with VFR or timestamp issues, use genpts
     if fr.file_extension in [".webm", ".avi", ".mov", ".mkv"]:
@@ -105,6 +114,27 @@ def build_ffmpeg_cmd(
         audio = audio.filter("adelay", f"{avsync * 1000}|{avsync * 1000}")
     elif avsync < 0:
         audio = audio.filter("atrim", start=-avsync)
+
+    # Lead vocal level: original * g + accompaniment * (1-g), before pitch so
+    # both stems move together. 100 never reaches here.
+    if mixing_vocals:
+        backing = ffmpeg.input(accompaniment_path).audio
+        if avsync > 0:
+            backing = backing.filter("adelay", f"{avsync * 1000}|{avsync * 1000}")
+        elif avsync < 0:
+            backing = backing.filter("atrim", start=-avsync)
+        lead_gain = vocal_level / 100
+        audio = ffmpeg.filter(
+            [
+                audio.filter("volume", volume=lead_gain),
+                backing.filter("volume", volume=1 - lead_gain),
+            ],
+            "amix",
+            inputs=2,
+            duration="first",
+            dropout_transition=0,
+            normalize=0,
+        )
 
     # Pitch shifting: 2^(semitones/12)
     if is_transposed:

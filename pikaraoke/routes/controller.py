@@ -52,6 +52,16 @@ def transpose(semitones):
     return jsonify({"success": True})
 
 
+@controller_bp.route("/api/vocal/<int:level>", methods=["POST"])
+def vocal(level):
+    """Set the playing song's lead vocal and start it over at that level."""
+    k = get_karaoke_instance()
+    if k.playback_controller.is_playing:
+        broadcast_event("skip", "vocal")
+    k.set_current_vocal(level)
+    return jsonify({"success": True})
+
+
 @controller_bp.route("/api/restart", methods=["POST"])
 def restart():
     """Restart the current song, or re-cue it to wait when autoplay is off."""

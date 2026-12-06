@@ -57,6 +57,7 @@ class PlaybackController:
     now_playing_filename: str | None = None
     now_playing_user: str | None = None
     now_playing_transpose: int = 0
+    now_playing_vocal: int = 100
     now_playing_duration: int | None = None
     now_playing_url: str | None = None
     now_playing_subtitle_url: str | None = None
@@ -100,7 +101,14 @@ class PlaybackController:
         """Get the current FFmpeg process."""
         return self.stream_manager.ffmpeg_process
 
-    def play_file(self, file_path: str, user: str, semitones: int = 0) -> PlaybackResult:
+    def play_file(
+        self,
+        file_path: str,
+        user: str,
+        semitones: int = 0,
+        vocal_level: int = 100,
+        accompaniment_path: str | None = None,
+    ) -> PlaybackResult:
         """Start playback of a media file.
 
         Blocks until client connects or timeout occurs.
@@ -109,6 +117,8 @@ class PlaybackController:
             file_path: Path to the media file to play.
             user: User who queued the song.
             semitones: Number of semitones to transpose (0 = no change).
+            vocal_level: How much of the original lead vocal to keep, 0-100.
+            accompaniment_path: Stem mixed in when vocal_level is below 100.
 
         Returns:
             PlaybackResult with success status and stream information.
@@ -120,12 +130,15 @@ class PlaybackController:
             return PlaybackResult(success=False, error=error_msg)
 
         logging.info(
-            f"Playing file: {file_path} for user: {user}, transposed {semitones} semitones"
+            f"Playing file: {file_path} for user: {user}, transposed {semitones} semitones, "
+            f"lead vocal {vocal_level if accompaniment_path else 100}"
         )
 
         self.claim(file_path)
 
-        result = self.stream_manager.play_file(file_path, semitones)
+        result = self.stream_manager.play_file(
+            file_path, semitones, vocal_level, accompaniment_path
+        )
 
         if not result.success:
             self.now_playing_filename = None
@@ -135,6 +148,7 @@ class PlaybackController:
         self.now_playing = self.filename_from_path(file_path, remove_youtube_id=True)
         self.now_playing_user = user
         self.now_playing_transpose = semitones
+        self.now_playing_vocal = vocal_level if accompaniment_path else 100
         self.now_playing_duration = result.duration
         self.now_playing_url = result.stream_url
         self.now_playing_subtitle_url = result.subtitle_url
@@ -361,6 +375,7 @@ class PlaybackController:
             "now_playing_user": self.now_playing_user,
             "now_playing_duration": self.now_playing_duration,
             "now_playing_transpose": self.now_playing_transpose,
+            "now_playing_vocal": self.now_playing_vocal,
             "now_playing_url": self.now_playing_url,
             "now_playing_subtitle_url": self.now_playing_subtitle_url,
             "now_playing_position": self.now_playing_position,
@@ -379,6 +394,7 @@ class PlaybackController:
         self.is_playing = False
         self.start_requested = False
         self.now_playing_transpose = 0
+        self.now_playing_vocal = 100
         self.now_playing_duration = None
         self.now_playing_position = None
         self._deadline = None

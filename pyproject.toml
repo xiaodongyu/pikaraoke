@@ -47,6 +47,11 @@ translations = [
     "deep-translator>=1.11.4",
     "polib>=1.2.0",
 ]
+# Lead-vocal removal. A default group so `uv run pikaraoke` on this Mac has it.
+vocals = [
+    "audio-separator[cpu]>=0.49.1",
+    "audioread>=3",
+]
 
 [project.scripts]
 pikaraoke = "pikaraoke.cli:main"
@@ -68,6 +73,9 @@ package-mode = true
 
 [tool.poetry.group.dev.dependencies]
 pre-commit = "^3.7.1"
+
+[tool.uv]
+default-groups = ["dev", "vocals"]
 
 [tool.pyright]
 include = ["src"]

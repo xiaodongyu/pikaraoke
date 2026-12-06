@@ -109,7 +109,7 @@ class TestInit:
 
     def test_user_version(self, db):
         ver = db._conn.execute("PRAGMA user_version").fetchone()[0]
-        assert ver == 4
+        assert ver == 5
 
     def test_fresh_schema_has_the_new_v2_columns(self, db):
         assert _NEW_IN_V2 <= _song_columns(db._conn)
@@ -128,6 +128,24 @@ class TestInit:
 
     def test_empty_on_init(self, db):
         assert db.get_song_count() == 0
+
+    def test_vocal_level_defaults_to_original_and_can_be_saved(self, db):
+        db.insert_songs(
+            [
+                {
+                    "file_path": "/songs/a---dQw4w9WgXcQ.mp4",
+                    "youtube_id": "dQw4w9WgXcQ",
+                    "format": "mp4",
+                }
+            ]
+        )
+        assert db.get_vocal_level("/songs/a---dQw4w9WgXcQ.mp4") == 100
+        assert db.get_vocal_level("/songs/missing.mp4") == 100
+        assert db.set_vocal_level("/songs/a---dQw4w9WgXcQ.mp4", 30) is True
+        assert db.get_vocal_level("/songs/a---dQw4w9WgXcQ.mp4") == 30
+        assert db.set_vocal_level("/songs/a---dQw4w9WgXcQ.mp4", 140) is True
+        assert db.get_vocal_level("/songs/a---dQw4w9WgXcQ.mp4") == 100
+        assert db.set_vocal_level("/songs/missing.mp4", 0) is False
 
 
 class TestUpgradeFromExistingDatabase:
@@ -196,7 +214,7 @@ class TestSchemaV2Migration:
         db = KaraokeDatabase(legacy_db_path)
         ver = db._conn.execute("PRAGMA user_version").fetchone()[0]
         db.close()
-        assert ver == 4
+        assert ver == 5
 
     def test_existing_row_survives_with_nulls_in_the_new_columns(self, legacy_db_path):
         db = KaraokeDatabase(legacy_db_path)

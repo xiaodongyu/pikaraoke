@@ -82,6 +82,12 @@
       transposeAction: {{ _("Transpose") | tojson }},
       // {# MSG: Toast confirming the key/pitch change was applied. {label} is replaced with a label like "+3 semitones". #}
       keyChanged: {{ _("Key changed: {label}") | tojson }},
+      // {# MSG: Title of the dialog that changes how loud the original singer stays. Restarting the song applies it. #}
+      vocalTitle: {{ _("Lead vocal") | tojson }},
+      // {# MSG: Confirmation when changing the lead vocal of the playing song. {level} is 0-100. #}
+      confirmVocal: {{ _("Set the lead vocal to {level}? This starts the song over.") | tojson }},
+      // {# MSG: Button label confirming a lead vocal change. #}
+      vocalAction: {{ _("Change") | tojson }},
       // {# MSG: Confirmation dialog when restarting the currently playing track. #}
       confirmRestartTrack: {{ _("Are you sure you want to restart this track?") | tojson }},
       // {# MSG: Title of the dialog confirming a restart of the playing track. #}

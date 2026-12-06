@@ -382,6 +382,11 @@ const handleNowPlayingUpdate = (np) => {
         `<span class='is-size-6 has-text-success'><b>Key</b>: ${getSemitonesLabel(np.now_playing_transpose)} </span>`
       );
     }
+    if (typeof np.now_playing_vocal === "number" && np.now_playing_vocal < 100) {
+      $nowPlayingSong.append(
+        `<span class='is-size-6 has-text-success'><b>${PikaraokeConfig.translations.leadVocal}</b>: ${np.now_playing_vocal} </span>`
+      );
+    }
     $("#now-playing-singer").text(np.now_playing_user);
     $("#now-playing").fadeIn();
   } else {
@@ -393,6 +398,11 @@ const handleNowPlayingUpdate = (np) => {
     $("#up-next").fadeIn();
   } else {
     $("#up-next").fadeOut();
+  }
+  if (np.vocal_preparing) {
+    $("#vocal-status").text(PikaraokeConfig.translations.removingVocals).fadeIn();
+  } else {
+    $("#vocal-status").fadeOut();
   }
 
   // Update bg music and video state

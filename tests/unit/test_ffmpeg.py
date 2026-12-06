@@ -193,6 +193,41 @@ class TestIsTransposeEnabledIndexError:
             assert is_transpose_enabled() is False
 
 
+class TestVocalMix:
+    """The lead-vocal slider mixes a cached accompaniment into the transcode."""
+
+    def _fr(self):
+        fr = MagicMock()
+        fr.file_path = "/songs/song.mp4"
+        fr.file_extension = ".mp4"
+        fr.cdg_file_path = None
+        fr.cdg_stream = None
+        fr.output_file = "/tmp/1.m3u8"
+        fr.init_filename = "1_init.mp4"
+        fr.segment_pattern = "/tmp/1_segment_%03d.m4s"
+        fr.duration_exact = None
+        return fr
+
+    @patch("pikaraoke.lib.ffmpeg.supports_hardware_h264_encoding", return_value=False)
+    def test_full_level_leaves_the_original_audio_alone(self, _hw):
+        args = build_ffmpeg_cmd(
+            self._fr(), vocal_level=100, accompaniment_path="/tmp/acc.flac"
+        ).get_args()
+        assert "/tmp/acc.flac" not in args
+        assert "amix" not in args
+
+    @patch("pikaraoke.lib.ffmpeg.supports_hardware_h264_encoding", return_value=False)
+    def test_partial_level_mixes_original_and_accompaniment(self, _hw):
+        args = build_ffmpeg_cmd(
+            self._fr(), vocal_level=30, accompaniment_path="/tmp/acc.flac"
+        ).get_args()
+        joined = " ".join(args)
+        assert "/tmp/acc.flac" in joined
+        assert "amix=" in joined
+        assert "volume=0.3" in joined
+        assert "volume=0.7" in joined
+
+
 class TestSupportsHardwareH264EncodingIndexError:
     """Additional tests for supports_hardware_h264_encoding IndexError handling."""
 

@@ -40,6 +40,8 @@ from pikaraoke.lib.singer_manager import SingerManager, normalize_name
 from pikaraoke.lib.song_manager import SongManager
 from pikaraoke.lib.sound_manager import SoundManager
 from pikaraoke.lib.url_prefix import append_base_path_to_url
+from pikaraoke.lib.vocal_stems import StemStore, clamp_vocal_level
+from pikaraoke.lib.vocal_worker import VocalWorker
 from pikaraoke.lib.youtube_dl import get_youtubedl_version, upgrade_youtubedl
 from pikaraoke.version import __version__ as VERSION
 
@@ -251,6 +253,12 @@ class Karaoke:
         # playback path. The filename draft is written when the file is inserted.
         self.catalog_worker = CatalogWorker(self.db)
         self.catalog_worker.start()
+        # Accompaniment stems live next to the other app data. One song at a
+        # time, and only after someone turns the lead vocal below 100.
+        self.vocal_stems = StemStore(os.path.join(get_data_directory(), "stems"))
+        self.vocal_worker = VocalWorker(self.vocal_stems)
+        self.vocal_worker.start()
+        self._vocal_hold_path: str | None = None
         self._sync_lock = threading.Lock()
         # Held across "pop the next song and claim it", and by rename_song, so a
         # rename cannot land on a song that has left the queue but is not yet claimed.
@@ -717,6 +725,67 @@ class Karaoke:
             # MSG: Message shown after the song is transposed, first is the semitones and then the song name
             self.log_and_send(_("Transposing by %s semitones: %s") % (semitones, now_playing))
 
+    def set_vocal_level(self, file_path: str, level: int) -> bool:
+        """Remember how loud the lead vocal should be, and start separating if needed.
+
+        Returns False when the file is not in the library.
+        """
+        clamped = clamp_vocal_level(level)
+        saved = self.db.set_vocal_level(file_path, clamped)
+        if saved and clamped < 100:
+            self.vocal_worker.request(file_path)
+        if self._vocal_hold_path == file_path and (not saved or clamped >= 100):
+            self._vocal_hold_path = None
+        self.update_now_playing_socket()
+        return saved
+
+    def set_current_vocal(self, level: int) -> None:
+        """Save the lead-vocal level and start the current song over in it."""
+        now_playing = self.playback_controller.now_playing
+        filename = self.playback_controller.now_playing_filename
+        semitones = self.playback_controller.now_playing_transpose
+        if now_playing is None or filename is None:
+            logging.warning("Cannot set lead vocal: no song currently playing")
+            return
+        if not self.set_vocal_level(filename, level):
+            return
+        if self._recue_current(semitones, "vocal"):
+            # MSG: Shown after the lead vocal level changes. level is 0-100, title is the song.
+            self.log_and_send(
+                _(
+                    "Lead vocal %(level)s: %(title)s",
+                    level=clamp_vocal_level(level),
+                    title=now_playing,
+                )
+            )
+
+    def _hold_for_vocals(self, file_path: str) -> bool:
+        """True when playback should wait because the accompaniment is not ready.
+
+        A failed separation returns False so the song plays with its original vocal.
+        """
+        if self.db.get_vocal_level(file_path) >= 100 or self.vocal_stems.ready(file_path):
+            return False
+        if self.vocal_worker.status(file_path) == "failed":
+            return False
+        self.vocal_worker.request(file_path)
+        if self._vocal_hold_path != file_path:
+            self._vocal_hold_path = file_path
+            logging.info("Waiting to remove the lead vocal: %s", file_path)
+            self.update_now_playing_socket()
+        return True
+
+    def _vocal_mix(self, file_path: str) -> tuple[int, str | None]:
+        """The level and stem to mix, or the original when no stem is ready."""
+        level = self.db.get_vocal_level(file_path)
+        if level >= 100:
+            return 100, None
+        path = self.vocal_stems.ready_path(file_path)
+        if path is None:
+            logging.warning("Playing the original mix; lead vocal was not removed: %s", file_path)
+            return 100, None
+        return level, path
+
     def volume_change(self, vol_level: float) -> bool:
         """Set the volume level.
 
@@ -787,6 +856,9 @@ class Karaoke:
         worker = getattr(self, "catalog_worker", None)
         if worker is not None:
             worker.stop()
+        vocal_worker = getattr(self, "vocal_worker", None)
+        if vocal_worker is not None:
+            vocal_worker.stop()
         self.sound_manager.stop()
         self._keep_awake.stop()
         self.running = False
@@ -826,6 +898,10 @@ class Karaoke:
             "autoplay": self.preferences.get_or_default("autoplay"),
             "up_next_file": next_song["file"] if next_song else None,
             "up_next_transpose": next_song["semitones"] if next_song else 0,
+            "up_next_vocal": self.db.get_vocal_level(next_song["file"]) if next_song else 100,
+            # True while the next song is waiting on the vocal model. The phone
+            # and the TV both read this; the song stays at the head of the queue.
+            "vocal_preparing": getattr(self, "_vocal_hold_path", None) is not None,
             # The cued song's length, so the focus bar reads before it starts;
             # None until the row is filled, where the bar stays an empty track.
             "up_next_duration": self.db.get_duration(next_song["file"]) if next_song else None,
@@ -896,6 +972,13 @@ class Karaoke:
                     and not self.playback_controller.is_playing
                     and (autoplay or self.playback_controller.start_requested)
                 ):
+                    head = self.queue_manager.queue[0]
+                    if self._hold_for_vocals(head["file"]):
+                        self.handle_run_loop()
+                        continue
+                    if self._vocal_hold_path:
+                        self._vocal_hold_path = None
+                        self.update_now_playing_socket()
                     self.reset_now_playing()
                     # Splash delay between songs, skipped for the human-driven manual wait
                     if autoplay:
@@ -913,8 +996,9 @@ class Karaoke:
                             self.playback_controller.claim(song["file"])
                     if not song:
                         continue
+                    vocal_level, accompaniment = self._vocal_mix(song["file"])
                     result = self.playback_controller.play_file(
-                        song["file"], song["user"], song["semitones"]
+                        song["file"], song["user"], song["semitones"], vocal_level, accompaniment
                     )
 
                     # play_file() blocks only until the client connects, so this

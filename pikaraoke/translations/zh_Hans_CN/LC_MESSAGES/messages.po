@@ -2337,3 +2337,18 @@ msgstr "已保存点歌本。"
 
 msgid "This song is no longer in the library."
 msgstr "这首歌已经不在曲库里。"
+
+msgid "Lead vocal"
+msgstr "主唱"
+
+msgid "100 is the original singer. 0 removes the lead vocal."
+msgstr "100 是原来的人声。0 是去掉主唱。"
+
+msgid "Removing the lead vocal"
+msgstr "正在去掉主唱"
+
+msgid "Lead vocal %(level)s: %(title)s"
+msgstr "主唱 %(level)s：%(title)s"
+
+msgid "Set the lead vocal to {level}? This starts the song over."
+msgstr "把主唱调到 {level}？这首歌会从头再唱。"
