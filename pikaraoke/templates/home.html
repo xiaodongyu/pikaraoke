@@ -78,9 +78,12 @@
 		var pending = !playing && !!np.up_next;
 		var idle = !playing && !np.up_next;
 		// Autoplay's ~2s gap between songs: a song is cued and arriving on its own.
-		var gap = pending && np.autoplay;
+		// Autoplay gap only: do not freeze controls while lead-vocal separation runs.
+		var gap = pending && np.autoplay && !np.vocal_preparing;
 		// A song waiting on a manual Start (autoplay off).
 		var manualWait = pending && !np.autoplay;
+		// Queue head needs a stem but the room should still skip or continue.
+		var vocalWait = pending && !playing && np.vocal_preparing;
 
 		focusPendingFile = np.up_next_file;
 
@@ -105,10 +108,6 @@
 		} else {
 			currentStateTitle = {{ _('Nothing Playing') | tojson }};
 			currentStateLine = {{ _('Nothing is playing') | tojson }};
-		}
-		if (np.vocal_preparing && !playing) {
-			currentStateTitle = {{ _('Removing the lead vocal') | tojson }};
-			currentStateLine = {{ _('Removing the lead vocal') | tojson }};
 		}
 		currentlyIdle = idle;
 		applyHeading();
@@ -139,7 +138,7 @@
           {# MSG: Title text for the icon marking the next person to sing. #}
           <span class="icon is-text-size mr-1"><i class="ph ph-microphone-stage" title="{{ _('Next singer') | forceescape }}"></i></span>${escapeHtml(np.next_user)}</p>`;
 			if (np.vocal_preparing) {
-				pendingHtml += `<p class="has-text-grey-light mb-0">${escapeHtml({{ _('Removing the lead vocal') | tojson }})}</p>`;
+				pendingHtml += `<p class="has-text-grey-light mb-0">${escapeHtml({{ _('Separating lead vocal in the background') | tojson }})}</p>`;
 			}
 			$("#focus-song").html(pendingHtml);
 		}
@@ -148,7 +147,8 @@
 		// stays mounted but inert (dimmed, non-interactive) so the box holds its
 		// height and does not flash as the song changes.
 		$("#focus-playing").toggle(playing || gap).toggleClass("is-inert", gap);
-		$("#focus-pending").toggle(manualWait);
+		$("#focus-pending").toggle(manualWait || vocalWait);
+		$('[data-gate="start"]').toggle(manualWait);
 
 		// The ways-in: shown only on the idle screen, so a guest has somewhere to go.
 		$("#home-signpost").toggle(idle);

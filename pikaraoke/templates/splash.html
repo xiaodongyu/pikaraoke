@@ -78,7 +78,6 @@
     <img
       class="splash-qr-image"
       src="{{ url_for('images.qrcode') }}"
-      width="100px"
       style="image-rendering: pixelated{% if hide_qr_code %}; display: none{% endif %}"
       alt="qrcode"
     />
@@ -256,7 +255,13 @@
     align-items: flex-end;
   }
   #qr-code {
-    max-width: 25%;
+    max-width: 40%;
+  }
+  /* 100px was hard to scan from a couch. 22vh tracks the TV height, with a
+     floor so a short window still gets a code large enough to read. */
+  #qr-code .splash-qr-image {
+    width: max(220px, 22vh);
+    height: auto;
   }
   #up-next {
     max-width: 75%;

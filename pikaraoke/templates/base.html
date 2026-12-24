@@ -519,6 +519,8 @@
         setFavouriteItem($t.attr("data-starred") === "1");
         var editUrl = $t.attr("data-edit-url") || "";
         $("#opt-edit").toggle(!!editUrl).attr("href", editUrl || "#");
+        var deleteUrl = $t.attr("data-delete-url") || "";
+        $("#opt-delete").toggle(!!deleteUrl).attr("href", deleteUrl || "#");
         $modal.addClass("is-active");
       });
 
@@ -527,6 +529,26 @@
         e.preventDefault();
         var $modal = $("#song-options-modal").removeClass("is-active");
         window.enqueueSong($modal.data("song"));
+      });
+
+      $(document).off("click", "#song-options-modal #opt-delete");
+      $(document).on("click", "#song-options-modal #opt-delete", function (e) {
+        e.preventDefault();
+        var href = $("#opt-delete").attr("href");
+        if (!href || href === "#") {
+          return;
+        }
+        $("#song-options-modal").removeClass("is-active");
+        window.confirmAction({
+          title: window.translations.deleteSongTitle,
+          message: window.translations.confirmDeleteFromLibrary,
+          warning: window.translations.cannotBeUndone,
+          confirmLabel: window.translations.deleteAction,
+          confirmIcon: "ph-trash",
+          danger: true,
+        }).done(function () {
+          window.postNavigate(href);
+        });
       });
 
       $(document).off("click", "#song-options-modal #opt-favourite");

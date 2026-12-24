@@ -258,7 +258,6 @@ class Karaoke:
         self.vocal_stems = StemStore(os.path.join(get_data_directory(), "stems"))
         self.vocal_worker = VocalWorker(self.vocal_stems)
         self.vocal_worker.start()
-        self._vocal_hold_path: str | None = None
         self._sync_lock = threading.Lock()
         # Held across "pop the next song and claim it", and by rename_song, so a
         # rename cannot land on a song that has left the queue but is not yet claimed.
@@ -734,8 +733,6 @@ class Karaoke:
         saved = self.db.set_vocal_level(file_path, clamped)
         if saved and clamped < 100:
             self.vocal_worker.request(file_path)
-        if self._vocal_hold_path == file_path and (not saved or clamped >= 100):
-            self._vocal_hold_path = None
         self.update_now_playing_socket()
         return saved
 
@@ -759,21 +756,21 @@ class Karaoke:
                 )
             )
 
-    def _hold_for_vocals(self, file_path: str) -> bool:
-        """True when playback should wait because the accompaniment is not ready.
-
-        A failed separation returns False so the song plays with its original vocal.
-        """
-        if self.db.get_vocal_level(file_path) >= 100 or self.vocal_stems.ready(file_path):
-            return False
-        if self.vocal_worker.status(file_path) == "failed":
-            return False
+    def _request_vocals_if_needed(self, file_path: str) -> None:
+        """Queue separation in the background. Playback never waits on it."""
+        if self.db.get_vocal_level(file_path) >= 100:
+            return
+        if self.vocal_stems.ready(file_path):
+            return
         self.vocal_worker.request(file_path)
-        if self._vocal_hold_path != file_path:
-            self._vocal_hold_path = file_path
-            logging.info("Waiting to remove the lead vocal: %s", file_path)
-            self.update_now_playing_socket()
-        return True
+
+    def _vocal_separating(self, file_path: str | None) -> bool:
+        """True while a sub-100 level song is waiting on its stem (informational only)."""
+        if not file_path or self.db.get_vocal_level(file_path) >= 100:
+            return False
+        if self.vocal_stems.ready(file_path):
+            return False
+        return self.vocal_worker.status(file_path) != "failed"
 
     def _vocal_mix(self, file_path: str) -> tuple[int, str | None]:
         """The level and stem to mix, or the original when no stem is ready."""
@@ -830,7 +827,10 @@ class Karaoke:
         cued = self.queue_manager.queue[0]
         # MSG: Message shown after the song is skipped, will be followed by song name
         self.events.emit("notification", _("Skip: %s") % cued["title"], "info")
-        return self.queue_manager.queue_edit(cued["file"], "delete")
+        removed = self.queue_manager.queue_edit(cued["file"], "delete")
+        if removed:
+            self.update_now_playing_socket()
+        return removed
 
     def restart(self) -> bool:
         """Restart the current song, or re-cue it to wait when autoplay is off.
@@ -899,9 +899,8 @@ class Karaoke:
             "up_next_file": next_song["file"] if next_song else None,
             "up_next_transpose": next_song["semitones"] if next_song else 0,
             "up_next_vocal": self.db.get_vocal_level(next_song["file"]) if next_song else 100,
-            # True while the next song is waiting on the vocal model. The phone
-            # and the TV both read this; the song stays at the head of the queue.
-            "vocal_preparing": getattr(self, "_vocal_hold_path", None) is not None,
+            # Background separation for the cued song; does not block the queue.
+            "vocal_preparing": self._vocal_separating(next_song["file"] if next_song else None),
             # The cued song's length, so the focus bar reads before it starts;
             # None until the row is filled, where the bar stays an empty track.
             "up_next_duration": self.db.get_duration(next_song["file"]) if next_song else None,
@@ -972,13 +971,8 @@ class Karaoke:
                     and not self.playback_controller.is_playing
                     and (autoplay or self.playback_controller.start_requested)
                 ):
-                    head = self.queue_manager.queue[0]
-                    if self._hold_for_vocals(head["file"]):
-                        self.handle_run_loop()
-                        continue
-                    if self._vocal_hold_path:
-                        self._vocal_hold_path = None
-                        self.update_now_playing_socket()
+                    for queued in self.queue_manager.queue:
+                        self._request_vocals_if_needed(queued["file"])
                     self.reset_now_playing()
                     # Splash delay between songs, skipped for the human-driven manual wait
                     if autoplay:

@@ -57,7 +57,10 @@
 				data-song="{{encoded}}"
 				data-title="{{display_name}}"
 				data-starred="{% if is_fav %}1{% else %}0{% endif %}"
-				{% if admin %}data-edit-url="{{url_for('files.edit_file')}}?song={{encoded}}&referrer={{url_escape(current_url)}}"{% endif %}
+				{% if admin %}
+				data-edit-url="{{url_for('files.edit_file')}}?song={{encoded}}&referrer={{url_escape(current_url)}}"
+				data-delete-url="{{url_for('files.delete_file')}}?song={{encoded}}&referrer={{url_escape(current_url)}}"
+				{% endif %}
 				title="{{ _('Options') | forceescape }}"
 				aria-label="{{ _('Options') | forceescape }}"
 				><span class="icon"><i class="ph ph-dots-three-vertical"></i></span>

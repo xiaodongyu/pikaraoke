@@ -2404,3 +2404,9 @@ msgstr "主唱 %(level)s：%(title)s"
 msgid "Set the lead vocal to {level}? This starts the song over."
 msgstr "把主唱調到 {level}？這首歌會從頭再唱。"
 
+msgid "Separating lead vocal in the background"
+msgstr "正在後台去掉主唱"
+
+msgid "Delete from library"
+msgstr "從曲庫刪除"
+
